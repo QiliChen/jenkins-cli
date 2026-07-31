@@ -573,7 +573,7 @@ def _natural_key(value: str) -> list[Any]:
 
 
 def _tag_sort_key(tag: str) -> tuple[int, list[Any]]:
-    # 优先按结尾时间戳排序（如 risk198_202607211857），无时间戳的排最前
+    # 优先按结尾时间戳排序（如 release_202401011200），无时间戳的排最前
     matched = re.search(r"(\d{10,})$", tag)
     return (int(matched.group(1)) if matched else 0, _natural_key(tag))
 

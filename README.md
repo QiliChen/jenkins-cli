@@ -5,9 +5,11 @@
 ![Dependencies](https://img.shields.io/badge/Python%20Dependencies-None-2ea44f)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
+[简体中文](./README.md) | [English](./README_EN.md)
+
 基于 Jenkins API Token 的轻量级命令行客户端，支持查询 Job、查看线上版本、列出可发布 tag、触发构建和查看日志。既能在真实终端中进入交互菜单，也能作为脚本化 CLI 调用。
 
-> 当前针对 Jenkins 2.46x 开发。API Token 走 Basic Auth，2.96+ 无需 CSRF crumb。
+> 当前针对 Jenkins 2.46x 开发。其他版本可能可用，但 API 字段可能存在差异。API Token 走 Basic Auth，2.96+ 无需 CSRF crumb。
 
 ## 功能
 
@@ -31,6 +33,7 @@ Python 部分仅使用标准库，不需要安装第三方包。
 ## 快速开始
 
 ```bash
+git clone https://github.com/QiliChen/jenkins-cli.git
 cd jenkins-cli
 ./install.sh
 ```
@@ -53,12 +56,12 @@ export PATH="$HOME/.local/bin:$PATH"
 首次安装会执行 `jks setup`，需要填写：
 
 ```dotenv
-JENKINS_BASE_URL=http://jenkins.example.com
+JENKINS_BASE_URL=https://jenkins.example.com
 JENKINS_USER=your-username
 JENKINS_API_TOKEN=your-api-token
 ```
 
-API Token 在 Jenkins 页面「用户 → 设置 → API Token → 添加新 Token」中生成，生成后只显示一次。
+`JENKINS_BASE_URL` 只填写协议和域名。API Token 在 Jenkins 页面「用户 → 设置 → API Token → 添加新 Token」中生成，生成后只显示一次。
 
 个人配置默认保存在：
 
@@ -105,28 +108,28 @@ jks status --compact
 jks jobs --compact
 
 # 查看 Job 的参数定义（含 Choice 候选值）
-jks params --job dev-service-api
+jks params --job example-service
 
 # 查看最近成功构建的参数与 git 版本（线上跑的 tag）
-jks current --job dev-service-api
+jks current --job example-service
 
 # 列出可发布 tag（自动解析业务仓库后 git ls-remote）
-jks tags --job dev-service-api --limit 20
+jks tags --job example-service --limit 20
 ```
 
-文件夹内的 Job 用 `/` 分隔，例如 `--job dev/service-api`。
+文件夹内的 Job 用 `/` 分隔，例如 `--job folder/example-service`。
 
 ### 发布
 
 ```bash
 # 触发前会要求输入 yes 确认
-jks deploy --job dev-service-api --param GIT_TAG_0=v1.2.3
+jks deploy --job example-service --param GIT_TAG_0=v1.2.3
 
 # 跳过确认并轮询到构建结束
-jks deploy --job dev-service-api --param GIT_TAG_0=v1.2.3 --yes --watch
+jks deploy --job example-service --param GIT_TAG_0=v1.2.3 --yes --watch
 
 # 查看最近构建日志末尾 50 行
-jks log --job dev-service-api --build lastBuild --tail 50
+jks log --job example-service --build lastBuild --tail 50
 ```
 
 `--param` 可重复传入，参数名以 `jks params` 输出为准。
@@ -171,7 +174,14 @@ git pull
 - 不要提交 `.env` 或真实 API Token
 - 不要在 Issue、日志或截图中公开 Token
 - 每位用户应使用自己的 API Token，以保留正确的授权与审计记录
+- 建议使用 HTTPS 部署 Jenkins
 - 如果 Token 已经泄露，请立即在 Jenkins 中撤销并重新生成
+
+## 贡献
+
+欢迎提交 Issue 和 Pull Request。提交前请确保不包含内部域名、Job 名称、IP、账号或密钥。
+
+本仓库是与 Jenkins 交互的独立开源客户端，不是 Jenkins 官方项目。
 
 ## 许可证
 
