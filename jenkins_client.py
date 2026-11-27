@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -649,17 +650,100 @@ def confirm_deploy(job: str, parameters: dict[str, str]) -> None:
         raise JenkinsError("发布已取消")
 
 
+ERROR_LOG_PATTERN = re.compile(
+    r"(?i)(?:\b(?:ERROR|FATAL|FAILURE|FAILED|Exception|Traceback)\b"
+    r"|BUILD FAILED|Caused by:|npm ERR!|exit code [1-9])"
+)
+
+
+def extract_error_snippets(
+    text: str,
+    *,
+    context_before: int = 3,
+    context_after: int = 8,
+    max_lines: int = 160,
+) -> tuple[str, int]:
+    lines = text.splitlines()
+    matches = [idx for idx, line in enumerate(lines) if ERROR_LOG_PATTERN.search(line)]
+    if not matches:
+        return "", 0
+    windows: list[list[int]] = []
+    for idx in matches:
+        start = max(0, idx - context_before)
+        end = min(len(lines) - 1, idx + context_after)
+        if windows and start <= windows[-1][1] + 1:
+            windows[-1][1] = max(windows[-1][1], end)
+        else:
+            windows.append([start, end])
+    rendered: list[str] = []
+    for block_idx, (start, end) in enumerate(windows):
+        if block_idx > 0:
+            rendered.append("---")
+        for line_idx in range(start, end + 1):
+            rendered.append(f"L{line_idx + 1}: {lines[line_idx]}")
+    if max_lines > 0 and len(rendered) > max_lines:
+        rendered = rendered[-max_lines:]
+    return "\n".join(rendered), len(matches)
+
+
+def resolve_jobs(
+    args: argparse.Namespace,
+    env: dict[str, str],
+    *,
+    allow_multiple: bool = False,
+) -> list[str]:
+    seen: set[str] = set()
+    jobs: list[str] = []
+    for raw in args.job:
+        name = str(raw or "").strip()
+        if name and name not in seen:
+            seen.add(name)
+            jobs.append(name)
+    if not jobs:
+        default_job = setting(env, "JENKINS_DEFAULT_JOB")
+        if default_job:
+            jobs.append(default_job)
+    if not jobs:
+        raise JenkinsError("请传入 --job，或在配置中设置 JENKINS_DEFAULT_JOB")
+    if len(jobs) > 1 and not allow_multiple:
+        raise JenkinsError(f"{args.command} 子命令仅支持单个 --job")
+    return jobs
+
+
 def watch_build(
     client: JenkinsClient,
     job: str,
     build_number: int,
+    *,
+    timeout_seconds: float = 180.0,
+    progress_interval: float = 5.0,
 ) -> dict[str, Any]:
+    deadline = (
+        time.monotonic() + timeout_seconds
+        if timeout_seconds > 0
+        else None
+    )
+    interval = max(1.0, float(progress_interval))
+    last_progress_at = time.monotonic()
+    print(f"等待构建完成… {job} #{build_number}", file=sys.stderr)
     while True:
         summary = client.build_summary(job, str(build_number))
         if summary["result"] != "BUILDING":
             return summary
-        print(f"构建中… {job} #{build_number}", file=sys.stderr)
-        time.sleep(5)
+        now = time.monotonic()
+        if deadline is not None and now >= deadline:
+            return {
+                **summary,
+                "timed_out": True,
+                "timeout_seconds": timeout_seconds,
+            }
+        if now - last_progress_at >= interval:
+            print(f"构建中… {job} #{build_number}", file=sys.stderr)
+            last_progress_at = now
+        sleep_for = 5.0
+        if deadline is not None:
+            sleep_for = min(sleep_for, max(0.2, deadline - now))
+        time.sleep(sleep_for)
 
 
 def main() -> None:
@@ -690,8 +774,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--job",
-        default="",
-        help="Job 名称；文件夹内的 Job 用 / 分隔，如 dev/service-api",
+        action="append",
+        default=[],
+        help="Job 名称（current/params 可重复传入以并发查询）；文件夹内用 / 分隔",
     )
     parser.add_argument(
         "--build",
@@ -715,7 +800,17 @@ def main() -> None:
         "--tail",
         type=int,
         default=0,
-        help="log 只输出末尾 N 行，默认全部",
+        help="log 只输出末尾 N 行（非交互模式默认 120）",
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="log 输出完整控制台日志，不做非交互尾部截断",
+    )
+    parser.add_argument(
+        "--errors",
+        action="store_true",
+        help="log 仅提取错误/异常关键词及上下文片段",
     )
     parser.add_argument(
         "--yes",
@@ -726,6 +821,12 @@ def main() -> None:
         "--watch",
         action="store_true",
         help="deploy 后轮询直到构建结束",
+    )
+    parser.add_argument(
+        "--watch-timeout",
+        type=float,
+        default=180.0,
+        help="deploy --watch 轮询超时秒数（默认 180，0 表示不限制）",
     )
     parser.add_argument(
         "--compact",
@@ -770,32 +871,63 @@ def main() -> None:
         if args.command == "jobs":
             emit_json(client.jobs(), compact=args.compact)
             return
-        job = args.job.strip() or setting(env, "JENKINS_DEFAULT_JOB")
-        if not job:
-            raise JenkinsError(
-                "请传入 --job，或在配置中设置 JENKINS_DEFAULT_JOB"
-            )
+        jobs = resolve_jobs(
+            args,
+            env,
+            allow_multiple=args.command in {"params", "current"},
+        )
         if args.command == "params":
-            rows = [
-                {
-                    "name": item.get("name"),
-                    "type": item.get("type"),
-                    "default": (
-                        item.get("defaultParameterValue") or {}
-                    ).get("value"),
-                    "choices": item.get("choices"),
-                    "description": item.get("description"),
-                }
-                for item in client.parameter_definitions(job)
-            ]
-            emit_json(rows, compact=args.compact)
+            def fetch_params(target_job: str) -> list[dict[str, Any]]:
+                return [
+                    {
+                        "name": item.get("name"),
+                        "type": item.get("type"),
+                        "default": (
+                            item.get("defaultParameterValue") or {}
+                        ).get("value"),
+                        "choices": item.get("choices"),
+                        "description": item.get("description"),
+                    }
+                    for item in client.parameter_definitions(target_job)
+                ]
+
+            if len(jobs) == 1:
+                emit_json(fetch_params(jobs[0]), compact=args.compact)
+                return
+
+            def load_params_item(target_job: str) -> dict[str, Any]:
+                try:
+                    return {"job": target_job, "ok": True, "data": fetch_params(target_job)}
+                except (JenkinsError, OSError) as exc:
+                    return {"job": target_job, "ok": False, "error": str(exc)}
+
+            with ThreadPoolExecutor(max_workers=min(8, len(jobs))) as pool:
+                batch_rows = list(pool.map(load_params_item, jobs))
+            emit_json(batch_rows, compact=args.compact)
             return
         if args.command == "current":
-            emit_json(
-                client.build_summary(job, args.build),
-                compact=args.compact,
-            )
+            if len(jobs) == 1:
+                emit_json(
+                    client.build_summary(jobs[0], args.build),
+                    compact=args.compact,
+                )
+                return
+
+            def load_current_item(target_job: str) -> dict[str, Any]:
+                try:
+                    return {
+                        "job": target_job,
+                        "ok": True,
+                        "data": client.build_summary(target_job, args.build),
+                    }
+                except (JenkinsError, OSError) as exc:
+                    return {"job": target_job, "ok": False, "error": str(exc)}
+
+            with ThreadPoolExecutor(max_workers=min(8, len(jobs))) as pool:
+                batch_rows = list(pool.map(load_current_item, jobs))
+            emit_json(batch_rows, compact=args.compact)
             return
+        job = jobs[0]
         if args.command == "tags":
             repositories = client.git_urls(job)
             if not repositories:
@@ -828,9 +960,18 @@ def main() -> None:
                 "build": build_number,
             }
             if build_number and args.watch:
-                summary = watch_build(client, job, build_number)
+                summary = watch_build(
+                    client,
+                    job,
+                    build_number,
+                    timeout_seconds=args.watch_timeout,
+                    progress_interval=15.0 if args.compact else 5.0,
+                )
                 result["result"] = summary["result"]
                 result["url"] = summary["url"]
+                if summary.get("timed_out"):
+                    result["timed_out"] = True
+                    result["timeout_seconds"] = summary.get("timeout_seconds")
             elif build_number:
                 result["url"] = (
                     f"{client.base_url}"
@@ -843,8 +984,26 @@ def main() -> None:
         if args.command == "log":
             text = client.console_text(job, args.build)
             lines = text.splitlines()
+            if args.errors:
+                snippet, match_count = extract_error_snippets(text)
+                if match_count > 0:
+                    print(snippet)
+                else:
+                    print(
+                        "[jks] 未匹配到典型错误关键词，输出末尾 60 行",
+                        file=sys.stderr,
+                    )
+                    print("\n".join(lines[-60:]))
+                return
             if args.tail > 0:
                 lines = lines[-args.tail:]
+            elif not args.all and not sys.stdout.isatty() and len(lines) > 120:
+                print(
+                    f"[jks] 日志共 {len(lines)} 行，非交互模式默认展示末尾 120 行；"
+                    "如需完整日志请加 --all 或 --tail N",
+                    file=sys.stderr,
+                )
+                lines = lines[-120:]
             print("\n".join(lines))
             return
     except (JenkinsError, OSError) as exc:

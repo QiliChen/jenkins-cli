@@ -107,8 +107,9 @@ jks status --compact
 # 列出有权限的 Job（文件夹展开为 a/b 形式）
 jks jobs --compact
 
-# 查看 Job 的参数定义（含 Choice 候选值）
+# 查看 Job 的参数定义（含 Choice 候选值，params/current 支持重复传 --job 并发查询）
 jks params --job example-service
+jks current --job service-a --job service-b --compact
 
 # 查看最近成功构建的参数与 git 版本（线上跑的 tag）
 jks current --job example-service
@@ -125,10 +126,11 @@ jks tags --job example-service --limit 20
 # 触发前会要求输入 yes 确认
 jks deploy --job example-service --param GIT_TAG_0=v1.2.3
 
-# 跳过确认并轮询到构建结束
-jks deploy --job example-service --param GIT_TAG_0=v1.2.3 --yes --watch
+# 跳过确认并轮询到构建结束（默认 180s 超时返回 JSON，--watch-timeout 可调）
+jks deploy --job example-service --param GIT_TAG_0=v1.2.3 --yes --watch --watch-timeout 180
 
-# 查看最近构建日志末尾 50 行
+# 提取构建日志错误片段，或查看末尾日志（非交互模式默认末尾 120 行，--all 输出全文）
+jks log --job example-service --build lastBuild --errors
 jks log --job example-service --build lastBuild --tail 50
 ```
 

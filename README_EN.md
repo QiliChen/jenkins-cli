@@ -107,8 +107,9 @@ jks status --compact
 # List accessible jobs (folders are flattened to a/b form)
 jks jobs --compact
 
-# Show a job's parameter definitions (including Choice options)
+# Show parameter definitions for one or multiple jobs concurrently (params/current support repeated --job)
 jks params --job example-service
+jks current --job service-a --job service-b --compact
 
 # Show the last successful build's parameters and git revision (the live tag)
 jks current --job example-service
@@ -125,10 +126,11 @@ Jobs inside folders use `/` as the separator, e.g. `--job folder/example-service
 # Prompts for a yes confirmation before triggering
 jks deploy --job example-service --param GIT_TAG_0=v1.2.3
 
-# Skip confirmation and poll until the build finishes
-jks deploy --job example-service --param GIT_TAG_0=v1.2.3 --yes --watch
+# Skip confirmation and poll until the build finishes (180s default timeout via --watch-timeout)
+jks deploy --job example-service --param GIT_TAG_0=v1.2.3 --yes --watch --watch-timeout 180
 
-# Show the last 50 lines of the most recent build log
+# Extract error snippets, or tail the build log (non-TTY defaults to last 120 lines; --all for full log)
+jks log --job example-service --build lastBuild --errors
 jks log --job example-service --build lastBuild --tail 50
 ```
 
